@@ -30,13 +30,12 @@ git clone https://github.com/eleven21-Official/JARVIS-1121.git
 cd JARVIS-1121
 py -3.12 -m venv .venv
 & .\.venv\Scripts\python.exe setup.py
-& .\.venv\Scripts\python.exe -m pip install "uiautomation==2.0.29" "winsdk==1.0.0b10"
 & .\.venv\Scripts\python.exe main.py
 ```
 
 Use your own API key in the application's setup/settings screen. Keep private configuration local. Enable Windows and WhatsApp notifications before enabling monitoring. Use the local self-chat configuration before trying self-message commands.
 
-These installation steps are based on the development environment; a clean-clone installation of this beta still needs verification.
+Use Python 3.12, not an untested newer interpreter. The Windows WhatsApp dependencies are included in requirements.txt. These installation steps are based on the development environment; a clean-clone installation of this beta still needs verification.
 
 ## Example Voice Commands
 
@@ -74,6 +73,6 @@ Planned future work: dedicated WhatsApp settings UI, further stability testing, 
 - **WhatsApp enhancements and integration:** AK, copyright (c) 2026 for portions owned by AK.
 - [LICENSE](LICENSE): original CC BY-NC 4.0 terms. The combined upstream-derived application is not licensed for commercial use under those terms.
 - [LICENSE-AK-MIT](LICENSE-AK-MIT): MIT License for independently authored portions AK owns and has the right to license.
-- [NOTICE.md](NOTICE.md): attribution and scope of the licenses. Third-party components remain subject to their own terms.
+- [NOTICE.md](NOTICE.md): attribution and scope of the licenses. Third-party components remain subject to their own terms. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 This is an independent modified distribution, not an official WhatsApp, Meta or Google product. A full third-party code and asset license audit and security review are required before public release.

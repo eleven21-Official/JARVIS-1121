@@ -105,7 +105,7 @@ class Cooldown:
             if column not in columns:
                 db.execute('ALTER TABLE attempts ADD COLUMN '+column+' '+definition)
 
-    def claim(self, name):
+    def claim(self, name, *, repeat=False):
         path = self._path()
         path.parent.mkdir(parents=True, exist_ok=True)
         key = self._key(name)
@@ -114,7 +114,8 @@ class Cooldown:
             db.execute('BEGIN IMMEDIATE')
             self._schema(db)
             row=db.execute('SELECT at,state FROM attempts WHERE contact=?', (key,)).fetchone()
-            if row and row[0]>now-COOLDOWN and row[1]!='pre_send_failed':
+            # Repeat policy bypasses ONLY a known Send invocation, not pending/uncertain claims.
+            if row and row[0]>now-COOLDOWN and row[1]!='pre_send_failed' and not (repeat and row[1]=='invoked'):
                 self.local.blocked={'state':row[1], 'remaining_seconds':round(row[0]+COOLDOWN-now,3)}
                 return False
             if db.execute("SELECT COUNT(*) FROM attempts WHERE at>? AND state!='pre_send_failed'", (now-COOLDOWN,)).fetchone()[0] >= 256:
@@ -151,6 +152,7 @@ class AutoReply:
         self.global_on=False; self.started_at=0.0; self.activity=OrderedDict(); self.session_attempts=set(); self.dropped=0
         self.events=OrderedDict(); self.inflight=set(); self.player=None; self.report_pending=False
         self.activation_starting=False
+        self.repeat_replies=False; self.session_uncertain=set()
 
     def bind_player(self, player):
         if player is not None: self.player=player
@@ -191,7 +193,27 @@ class AutoReply:
                     f'global away: {self.global_on}; approved contacts: {len(self.allowed)}; queued: {len(self.queue)}; '
                     f'active: {self.active}; attempts: {self.attempted}; Send invocations: {self.invoked}; '
                     f'unknown outcomes: {self.unknown}; skipped: {self.skipped}; '
-                    f'contacts to remind: {len(self.reminders)}. Delivery not verified. No AI generation.')
+                    f'contacts to remind: {len(self.reminders)}. '
+                    f'3-hour reply cooldown: {"OFF (repeat fresh notifications)" if self.repeat_replies else "ON (one per session and 3-hour limit)"}. '
+                    'Pending and uncertain Send protection remains. Delivery not verified. No AI generation.')
+
+    def set_cooldown(self, enabled):
+        """Explicit local owner command; does not start monitoring or Away Mode."""
+        with self.cv:
+            if self.approval_pending or self.activation_starting:
+                return 'Away Mode activation pending. Resolve that confirmation before changing the cooldown.'
+            self.repeat_replies = not enabled
+            # Returning to restricted mode must not release queued repeats that
+            # have already been admitted. The worker rechecks the policy at dispatch.
+            self._log('cooldown_policy_changed', enabled=enabled)
+            self.cv.notify_all()
+        return ('3-hour reply cooldown ON; one Send per contact per Away session.' if enabled else
+                '3-hour reply cooldown OFF; repeat replies enabled for fresh eligible notifications. '
+                'Duplicate notification and uncertain Send protection remain. No old notifications replayed.') + (
+                ' An operation already admitted for dispatch may still finish.' if self.active else '') + ' Away Mode activation unchanged; policy resets to ON when JARVIS restarts.'
+
+    def _session_blocked(self, key):
+        return key in self.session_uncertain or (not self.repeat_replies and key in self.session_attempts)
 
     def disable(self):
         with self.cv:
@@ -281,7 +303,7 @@ class AutoReply:
             with self.cv:
                 if self.epoch!=epoch or not self.approval_pending: return 'Enable request cancelled. No change.'
                 self.approval_pending=False; self.global_on=True; self.cancel=threading.Event()
-                self.started_at=time.monotonic(); self.activity.clear(); self.reminders.clear(); self.session_attempts.clear(); self.events.clear(); self.dropped=0
+                self.started_at=time.monotonic(); self.activity.clear(); self.reminders.clear(); self.session_attempts.clear(); self.session_uncertain.clear(); self.events.clear(); self.dropped=0
                 self.attempted=self.invoked=self.skipped=self.unknown=0
                 self.thread=threading.Thread(target=self._work,name='whatsapp-fixed-reply',daemon=True); self.thread.start()
                 self._log('enabled',reason='physical global confirmation')
@@ -291,7 +313,7 @@ class AutoReply:
             gate=confirm.request
         try:
             result=gate('whatsapp_auto_reply','Enable global WhatsApp Away Mode?',
-                        'Future notification names matching exact Contact info chats may receive the fixed AK message once/session, 3h attempt limit. Name matching cannot prove private/account identity; same-name/group-title collisions remain possible. Ambiguous matches skipped. WhatsApp may take focus. Report shares names, not message text.',approved,exclusive=True,on_cancel=rejected)
+                        ('Future notification names matching exact Contact info chats may receive the fixed AK message for each fresh eligible notification (repeat replies enabled). ' if self.repeat_replies else 'Future notification names matching exact Contact info chats may receive the fixed AK message once/session, 3h attempt limit. ')+'Name matching cannot prove private/account identity; same-name/group-title collisions remain possible. Ambiguous matches skipped. WhatsApp may take focus. Report shares names, not message text.',approved,exclusive=True,on_cancel=rejected)
         except Exception:
             rejected(); return 'Local confirmation unavailable. No change.'
         if not result.startswith('[CONFIRMATION_PENDING]'): rejected()
@@ -340,17 +362,17 @@ class AutoReply:
                 if not self.allowed:
                     self.cancel=threading.Event()
                 if not self.allowed:
-                    self.activity.clear(); self.session_attempts.clear(); self.dropped=0
+                    self.activity.clear(); self.session_attempts.clear(); self.session_uncertain.clear(); self.dropped=0
                 self.allowed[name]=(source,time.monotonic())
                 if not self.thread or not self.thread.is_alive():
                     self.thread=threading.Thread(target=self._work, name='whatsapp-fixed-reply',daemon=True)
                     self.thread.start()
-                return 'Fixed auto-reply enabled for the approved private chat. Only future matching previews; 3-hour attempt limit.'
+                return 'Fixed auto-reply enabled for the approved private chat. Only future matching previews; '+('repeat replies enabled.' if self.repeat_replies else '3-hour attempt limit.')
         try:
             # HUD has limited space; the full fixed template is shown by preview()
             # and supplied with the installation. Local confirmation binds name.
             result=gate('whatsapp_auto_reply','Enable automatic WhatsApp replies?',
-                        f'{name}\nConfirm this is the unique PRIVATE saved chat. Future matching notifications may trigger the fixed AK away message; once/3h. WhatsApp may take focus.',
+                        f'{name}\nConfirm this is the unique PRIVATE saved chat. Future matching notifications may trigger the fixed AK away message; '+('repeat replies enabled.' if self.repeat_replies else 'once/3h.')+' WhatsApp may take focus.',
                         approved,exclusive=True,on_cancel=rejected)
         except Exception:
             rejected(); return 'Local confirmation unavailable. No change.'
@@ -398,9 +420,9 @@ class AutoReply:
                     if now<approval[1]: skip('notification predates activation'); continue
                     self.reminders[p.sender]=self.reminders.get(p.sender,0)+1
                     if len(self.reminders)>50: self.reminders.popitem(last=False)
-                if key in self.session_attempts:
+                if self._session_blocked(key):
                     skip('session Send or uncertain-outcome fence'); continue
-                if key in self.inflight or any(contact_key(q[0])==key for q in self.queue):
+                if not self.repeat_replies and (key in self.inflight or any(contact_key(q[0])==key for q in self.queue)):
                     skip('recipient already queued or active'); continue
                 if len(self.queue)>=MAX_QUEUE:
                     skip('queue full; skipped'); continue
@@ -426,7 +448,13 @@ class AutoReply:
                 self.check_lifecycle()
                 if cancel.is_set() or time.monotonic()-when>MAX_AGE:
                     continue
-                if not self.ledger.claim(name):
+                with self.cv:
+                    if self._session_blocked(key):
+                        skip_reason='session Send or uncertain-outcome fence'; continue
+                    repeat=self.repeat_replies
+                    # Serialize policy snapshot and claim with policy changes.
+                    allowed_claim=self.ledger.claim(name, repeat=True) if repeat else self.ledger.claim(name)
+                if not allowed_claim:
                     if isinstance(self.ledger,Cooldown):
                         self._log('claim_rejected',name,event_id=event_id,**getattr(self.ledger.local,'blocked',{}))
                     skip_reason="3-hour cooldown (successful, pending, legacy or uncertain Send)"; continue
@@ -449,18 +477,22 @@ class AutoReply:
                     result='status=unverified sent=unknown'; classification='uncertain'
                 else: skip_reason="local ledger or lifecycle error"
             finally:
+                settled_ok=True
                 if claimed:
                     try:
                         settle=getattr(self.ledger,'settle',None)
                         if callable(settle):
                             settled=settle(name,classification)
+                            settled_ok=bool(settled)
                             self._log('claim_settled',name,outcome=classification,owner_matched=settled,event_id=event_id)
                     except Exception as exc:
+                        settled_ok=False
                         # A failed settlement leaves the pending claim fenced.
                         self._log('failure',name,reason='cooldown settlement '+type(exc).__name__,event_id=event_id)
                 with self.cv:
                     self.active=False; self.inflight.discard(key)
                     if attempted and classification!='pre_send_failed': self.session_attempts.add(key)
+                    if classification=='uncertain' or not settled_ok: self.session_uncertain.add(key)
                     if preview is not None:
                         self._mark(name, ('Send invoked; delivery unverified' if classification=='invoked' else 'uncertain Send outcome' if classification=='uncertain' else 'no verified Send') if attempted else skip_reason)
                     if attempted:
@@ -475,7 +507,7 @@ class AutoReply:
                                   operation_id=operation_id.group(1) if operation_id else None,
                                   result_status=result_facts.get('status'),result_reason=result_facts.get('reason','')[:400],
                                   elapsed_seconds=round(time.perf_counter()-start,6),
-                                  reason='no automatic retry; fresh notification required' if classification=='pre_send_failed' else 'delivery unverified; recipient fenced')
+                                  reason='no automatic retry; fresh notification required' if classification=='pre_send_failed' else 'delivery unverified; fresh notifications only if repeat enabled' if classification=='invoked' else 'uncertain Send; recipient fenced')
                     else:
                         self.skipped+=1
                         if name in self.activity: self.activity[name]['skipped']=self.activity[name].get('skipped',0)+1

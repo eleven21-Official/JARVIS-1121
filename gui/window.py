@@ -2499,35 +2499,34 @@ class MainWindow(QMainWindow):
             else "Hold a key to talk instead of streaming the mic continuously.")
 
     def _refresh_hud_btn(self):
-        from memory.config_manager import get_hud_style
-        face = get_hud_style() == "face"
-        # Neither state is "off", so both read as active — this is a choice
-        # between two things, not a switch with a disabled side.
-        self._hud_btn.setText("🧑  HUD: ANIMATED FACE" if face
-                              else "◉  HUD: REACTOR CORE")
+        # The third style is session-local; the legacy two-mode preference
+        # remains untouched until a legacy style is selected again.
+        style = self.hud.hud_style
+        labels = {"face": "🧑  HUD: ANIMATED FACE",
+                  "orb": "◉  HUD: ENERGY ORB",
+                  "core": "◉  HUD: REACTOR CORE"}
+        tips = {"face": "Animated head. Tap to switch to the Energy Orb.",
+                "orb": "Audio-reactive Energy Orb. Tap to switch to the reactor core.",
+                "core": "3-D reactor core. Tap to switch to the animated head."}
+        self._hud_btn.setText(labels.get(style, labels["core"]))
         self._hud_btn.setStyleSheet(btn_css("choice"))
-        self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what JARVIS is "
-            "doing. Tap to switch to the reactor core."
-            if face else
-            "A 3-D reactor core that turns with the state and moves with your "
-            "voice. Tap to switch to the animated head.")
+        self._hud_btn.setToolTip(tips.get(style, tips["core"]))
 
     def _toggle_hud_style(self):
-        """Swap the centrepiece. Both objects stay in memory, so the change is
-        instant and switching back costs nothing."""
-        from memory.config_manager import get_hud_style, save_hud_style
-        want = "core" if get_hud_style() == "face" else "face"
-        save_hud_style(want)
-        try:
-            self.hud.hud_style = want
-            self.hud.update()
-        except Exception:
-            pass
+        """Cycle the three centrepieces; the optional orb fails back safely."""
+        from memory.config_manager import save_hud_style
+        want = {"core": "face", "face": "orb", "orb": "core"}.get(
+            self.hud.hud_style, "face")
+        if want == "orb" and not self.hud.prepare_energy_orb():
+            want = "core"
+            self._log.append_log("SYS: Energy Orb unavailable; using reactor core.")
+        if want != "orb":
+            save_hud_style(want)
+        self.hud.hud_style = want
+        self.hud.update()
         self._refresh_hud_btn()
-        self._log.append_log(
-            "SYS: HUD switched to the animated face." if want == "face"
-            else "SYS: HUD switched to the reactor core.")
+        names = {"face": "animated face", "core": "reactor core", "orb": "Energy Orb"}
+        self._log.append_log(f"SYS: HUD switched to the {names[want]}.")
 
     def _toggle_ptt(self):
         from memory.config_manager import (get_push_to_talk_enabled,

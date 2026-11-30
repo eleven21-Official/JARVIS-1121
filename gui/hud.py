@@ -86,6 +86,7 @@ class HudCanvas(QWidget):
             self.hud_style = get_hud_style()
         except Exception:
             self.hud_style = "face"
+        self._energy_orb = None  # loaded only if the new HUD is selected
         self._core_phase = 0.0
 
         self._tick       = 0
@@ -122,6 +123,17 @@ class HudCanvas(QWidget):
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
         self._tmr.start(16)
+
+    def prepare_energy_orb(self) -> bool:
+        """Load optional artwork on demand. Existing HUDs remain available."""
+        if self._energy_orb is None:
+            try:
+                from gui.energy_orb import EnergyOrb
+                self._energy_orb = EnergyOrb()
+            except Exception as exc:
+                print(f"[HUD] Energy Orb unavailable: {type(exc).__name__}")
+                return False
+        return True
 
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
@@ -336,7 +348,9 @@ class HudCanvas(QWidget):
         # starts talking. Same lesson the head's sway taught.
         self._core_phase += min(0.10, max(0.0, dt))
 
-        if self._avatar is not None and self.hud_style == "face":
+        if self.hud_style == "orb" and self._energy_orb is not None:
+            self._energy_orb.step(dt, amp, muted=self.muted, speaking=self.speaking)
+        elif self._avatar is not None and self.hud_style == "face":
             self._avatar.step(dt, amp, speaking=self.speaking,
                               muted=self.muted, state=self.state,
                               v_open=v_open, v_wide=v_wide or 0.0,
@@ -610,7 +624,12 @@ class HudCanvas(QWidget):
         band_t = 30.0
         band_h = max(60.0, sy - 14.0 - band_t)
 
-        if self._avatar is not None and self.hud_style == "face":
+        if self.hud_style == "orb" and self._energy_orb is not None:
+            diameter = min(W * 0.60, band_h * 0.90)
+            orb_cy = band_t + band_h * 0.48
+            self._energy_orb.paint(p, cx, orb_cy, diameter,
+                                   muted=self.muted, speaking=self.speaking)
+        elif self._avatar is not None and self.hud_style == "face":
             r_head = min(fw * 0.355, band_h / (self._avatar.SPAN + 0.08))
             head_cy = band_t + (band_h - self._avatar.SPAN * r_head) / 2.0 + r_head
             if self.muted:

@@ -1219,15 +1219,68 @@ def _capture_away_window_state(gui,ps):
         return {'unavailable':True}
 
 
+def _minimize_away_reply(gui, hwnd, pid, *, invoke_completed, composer_empty,
+                         verified_foreground, completion_input):
+    """After a verified Away Send only, minimize the actual WhatsApp host.
+
+    An originally hidden/newly opened host need not be in the old snapshot.
+    Never close WhatsApp, send keys, or hide an uncertain/partial draft.
+    Windows chooses the next foreground window; do not steal another app's focus.
+    """
+    def finish(reason, success=False):
+        try:
+            print('[WhatsApp Away Window] '+reason, flush=True)
+            perf.event('auto_foreground_restored' if success else 'auto_foreground_skipped')
+        except Exception:
+            pass
+        return reason
+    try:
+        if not invoke_completed:
+            return finish('skipped: no confirmed Send invocation')
+        if not composer_empty:
+            return finish('skipped: composer not verified empty; draft preserved')
+        if not hwnd or not pid or not gui.IsWindow(hwnd) or _away_native_pid(hwnd)!=pid:
+            return finish('skipped: verified WhatsApp window identity unavailable or changed')
+        import psutil
+        if psutil.Process(pid).name().casefold()!='whatsapp.root.exe':
+            return finish('skipped: window is not the verified WhatsApp host')
+        if not verified_foreground or int(gui.GetForegroundWindow() or 0)!=verified_foreground:
+            return finish('skipped: foreground changed after Send')
+        if not gui.IsWindow(verified_foreground):
+            return finish('skipped: verified foreground no longer exists')
+        if verified_foreground!=hwnd:
+            process=psutil.Process(_away_native_pid(verified_foreground))
+            if process.name().casefold()!='msedgewebview2.exe' or process.ppid()!=pid:
+                return finish('skipped: foreground no longer belongs to verified WhatsApp host')
+        if completion_input is None or _away_input_tick()!=completion_input:
+            return finish('skipped: user input changed or could not be checked')
+        if gui.IsIconic(hwnd):
+            return finish('already minimized after automatic reply',True)
+        if (int(gui.GetForegroundWindow() or 0)!=verified_foreground
+                or not gui.IsWindow(hwnd) or _away_native_pid(hwnd)!=pid
+                or _away_input_tick()!=completion_input):
+            return finish('skipped: foreground, window or input changed before minimization')
+        gui.ShowWindow(hwnd,6)  # SW_MINIMIZE; activates next top-level window.
+        if not gui.IsIconic(hwnd):
+            return finish('skipped: Windows minimization not confirmed')
+        return finish('minimized after automatic reply; ready for fresh notifications',True)
+    except Exception:
+        return finish('skipped: Windows minimization unavailable')
+
+
 def _restore_away_foreground(gui,state,hwnd,*,invoke_completed=False,
                              composer_empty=False,verified_foreground=0,
-                             completion_input=None):
+                             completion_input=None, reply_window_pid=None):
     """Restore only an auto operation's captured native window state.
 
     A returned Invoke is not delivery confirmation. Exact empty-composer
     evidence, unchanged foreground and no later input are all required before
     moving focus. Failure and partial drafts leave every window untouched.
     """
+    if reply_window_pid is not None:
+        return _minimize_away_reply(gui,hwnd,reply_window_pid,
+            invoke_completed=invoke_completed,composer_empty=composer_empty,
+            verified_foreground=verified_foreground,completion_input=completion_input)
     def finish(reason,restored=False):
         try:
             print('[WhatsApp Away Window] '+reason,flush=True)
@@ -1299,7 +1352,7 @@ def dispatch_name(name,message,send=False):
     if sys.platform!='win32': return fail('Windows Desktop required.')
     if not wa._LOCK.acquire(blocking=False): return fail('Another WhatsApp operation is active.')
     invoked=False
-    away_window_state=None; away_hwnd=0; invoke_completed=False
+    away_window_state=None; away_hwnd=0; away_window_pid=0; invoke_completed=False
     composer_empty=False; verified_foreground=0; completion_input=None
     try:
         import uiautomation as ui, psutil as ps, win32gui as gui
@@ -1314,6 +1367,13 @@ def dispatch_name(name,message,send=False):
             if win is None or not wa._wait_for_foreground(gui,win.NativeWindowHandle):
                 return fail('Open WhatsApp Desktop and bring it to the foreground.')
             away_hwnd=int(win.NativeWindowHandle or 0)
+            if away_window_state is not None:
+                try:
+                    candidate_pid=_away_native_pid(away_hwnd)
+                    if ps.Process(candidate_pid).name().casefold()=='whatsapp.root.exe':
+                        away_window_pid=candidate_pid
+                except Exception:
+                    pass  # Window cleanup must not affect the existing send path.
             error=_paste_role(ui,gui,win,'search',name,replace=True)
             if error: return fail(error)
             if not _poll(lambda:_role_exact(ui,win,'search',name),4): return fail('Search text could not be verified.')
@@ -1403,6 +1463,7 @@ def dispatch_name(name,message,send=False):
             if away_window_state is not None:
                 _restore_away_foreground(gui,away_window_state,away_hwnd,
                     invoke_completed=invoke_completed,composer_empty=composer_empty,
-                    verified_foreground=verified_foreground,completion_input=completion_input)
+                    verified_foreground=verified_foreground,completion_input=completion_input,
+                    reply_window_pid=away_window_pid)
         finally:
             wa._LOCK.release()

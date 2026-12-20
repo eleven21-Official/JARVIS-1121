@@ -73,7 +73,10 @@ screenshots/
 downloads/
 # JARVIS public release protection
 /config/
-/memory/
+/memory/*
+!/memory/__init__.py
+!/memory/memory_manager.py
+!/memory/config_manager.py
 /backups/
 /diagnostics/
 *.db
